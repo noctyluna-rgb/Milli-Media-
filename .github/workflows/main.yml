@@ -1,3 +1,4 @@
+
 name: Milli Media Hub Auto Extract Build
 
 on:
@@ -24,18 +25,16 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP_FILE=$(find . -maxdepth 3 -type f \
-            -iname "*.zip" \
-            ! -path "./.git/*" \
-            ! -path "./.github/*" \
-            -print -quit)
+          ZIP_FILE="./Milli_Media_Hub_Android_Project_v1.zip"
 
-          if [ -z "$ZIP_FILE" ]; then
-            echo "::error::Project ZIP not found!"
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "::error::Project ZIP not found: $ZIP_FILE"
+            echo "Repository files:"
+            find . -maxdepth 3 -type f
             exit 1
           fi
 
-          echo "Found ZIP: $ZIP_FILE"
+          echo "Extracting: $ZIP_FILE"
 
           mkdir -p extracted-project
           unzip -q "$ZIP_FILE" -d extracted-project
@@ -46,14 +45,21 @@ jobs:
             -print -quit)
 
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "::error::Gradle project not found inside ZIP!"
+            echo "::error::Gradle settings file not found!"
+            find extracted-project -maxdepth 5 -type f
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+
+          if [ ! -f "$PROJECT_DIR/gradlew" ]; then
+            echo "::error::Gradle wrapper missing!"
+            exit 1
+          fi
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Project directory: $PROJECT_DIR"
+          echo "Project root: $PROJECT_DIR"
           ls -la "$PROJECT_DIR"
 
       - name: Setup Java 17
@@ -68,22 +74,12 @@ jobs:
       - name: Accept Android SDK Licenses
         run: yes | sdkmanager --licenses || true
 
-      - name: Prepare Gradle Wrapper
-        shell: bash
-        run: |
-          set -e
-
-          if [ ! -f "$PROJECT_DIR/gradlew" ]; then
-            echo "::error::gradlew file missing!"
-            exit 1
-          fi
-
-          chmod +x "$PROJECT_DIR/gradlew"
+      - name: Prepare Gradle
+        run: chmod +x "$PROJECT_DIR/gradlew"
 
       - name: Build Debug APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          ./gradlew assembleDebug --stacktrace
+        run: ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
