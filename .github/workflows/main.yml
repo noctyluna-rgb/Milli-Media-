@@ -1,9 +1,11 @@
 
-name: Milli Media Hub APK Release
+name: Milli Media Hub - Build APK
 
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     paths:
       - "*.zip"
       - "**/*.zip"
@@ -15,83 +17,170 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
+      # 1. Download repository
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Extract Project ZIP
+      # 2. Find and verify source ZIP
+      - name: Verify Source ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP_FILE="./Milli_Media_Hub_Android_Project_v1.zip"
+          ZIP_FILE="Milli_Media_Hub_Android_Project_v1.zip"
 
-          test -f "$ZIP_FILE" || {
-            echo "::error::Project ZIP not found"
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "::error::Source ZIP not found!"
+            find . -maxdepth 3 -type f
             exit 1
-          }
+          fi
+
+          unzip -tq "$ZIP_FILE"
+
+          echo "Source ZIP verified successfully."
+
+      # 3. Extract Android project
+      - name: Extract Android Project
+        shell: bash
+        run: |
+          set -euo pipefail
 
           mkdir -p extracted-project
-          unzip -q "$ZIP_FILE" -d extracted-project
 
-          SETTINGS=$(find extracted-project -type f \
-            \( -name settings.gradle \
-            -o -name settings.gradle.kts \) -print -quit)
+          unzip -q \
+            Milli_Media_Hub_Android_Project_v1.zip \
+            -d extracted-project
 
-          test -n "$SETTINGS" || {
-            echo "::error::Gradle project not found"
+          SETTINGS_FILE=$(find extracted-project -type f \
+            \( -name "settings.gradle" \
+            -o -name "settings.gradle.kts" \) \
+            -print -quit)
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::Gradle settings file missing!"
             exit 1
-          }
+          fi
 
-          PROJECT_DIR=$(dirname "$SETTINGS")
+          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "::error::Android app module not found!"
+            exit 1
+          fi
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Setup Java 17
+          echo "Project root: $PROJECT_DIR"
+
+      # 4. Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Gradle
+      # 5. Install Gradle 8.9
+      - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
+      # 6. Setup Android SDK without legacy tools package
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
 
-      - name: Install Android SDK
+      # 7. Install exact Android SDK packages
+      - name: Install Required SDK Packages
+        shell: bash
         run: |
-          sdkmanager --install \
+          set -euo pipefail
+
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -f "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+              -name sdkmanager -type f | head -n 1)
+          fi
+
+          if [ ! -f "$SDKMANAGER" ]; then
+            echo "::error::SDK Manager not found!"
+            exit 1
+          fi
+
+          echo "Accepting Android SDK licenses..."
+
+          yes | "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" --licenses || true
+
+          echo "Installing Android SDK 35..."
+
+          "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Build APK
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle assembleDebug --stacktrace
-
-      - name: Verify APK
+      # 8. Check build environment
+      - name: Check Build Environment
         run: |
+          java -version
+          gradle --version
+
+          echo "Checking Android SDK..."
+          ls "$ANDROID_HOME/platforms/android-35"
+
+      # 9. Build APK
+      - name: Build Debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          gradle --no-daemon assembleDebug --stacktrace
+
+      # 10. Verify APK
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
           APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
 
           if [ ! -s "$APK" ]; then
-            echo "::error::APK not found or empty"
+            echo "::error::APK missing or empty!"
             exit 1
           fi
 
-          echo "APK ready: $APK"
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+
+          "$AAPT" dump badging "$APK" | head -n 5
+
+          echo "APK successfully generated:"
           ls -lh "$APK"
 
-      - name: Publish Direct APK Download
+      # 11. Upload direct APK artifact
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Milli-Media-Hub-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      # 12. Publish direct APK to GitHub Releases
+      - name: Publish APK Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: milli-v1.0.${{ github.run_number }}
           name: Milli Media Hub v1.0.${{ github.run_number }}
           body: |
-            Milli Media Hub Android APK
-            Download the APK directly. No ZIP extraction needed.
+            Milli Media Hub Android Application
+
+            Debug APK build completed successfully.
+            Download app-debug.apk below.
           files: |
             ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           make_latest: true
