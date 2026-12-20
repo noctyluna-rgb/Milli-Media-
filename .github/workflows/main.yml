@@ -29,7 +29,6 @@ jobs:
 
           if [ ! -f "$ZIP_FILE" ]; then
             echo "::error::Project ZIP not found!"
-            find . -maxdepth 3 -type f
             exit 1
           fi
 
@@ -47,11 +46,9 @@ jobs:
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS_FILE")
-
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Project found: $PROJECT_DIR"
-          ls -la "$PROJECT_DIR"
+          echo "Project: $PROJECT_DIR"
 
       - name: Setup Java 17
         uses: actions/setup-java@v5
@@ -64,14 +61,30 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Install Android SDK Packages
+        shell: bash
+        run: |
+          set -euo pipefail
 
-      - name: Accept Android SDK Licenses
-        run: yes | sdkmanager --licenses || true
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 
-      - name: Check Gradle
-        run: gradle --version
+          if [ ! -f "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+              -name sdkmanager -type f | head -n 1)
+          fi
+
+          if [ ! -f "$SDKMANAGER" ]; then
+            echo "::error::SDK Manager not found!"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses || true
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
       - name: Build Debug APK
         working-directory: ${{ env.PROJECT_DIR }}
