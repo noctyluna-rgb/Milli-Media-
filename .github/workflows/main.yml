@@ -28,13 +28,10 @@ jobs:
           ZIP_FILE="./Milli_Media_Hub_Android_Project_v1.zip"
 
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "::error::Project ZIP not found: $ZIP_FILE"
-            echo "Repository files:"
+            echo "::error::Project ZIP not found!"
             find . -maxdepth 3 -type f
             exit 1
           fi
-
-          echo "Extracting: $ZIP_FILE"
 
           mkdir -p extracted-project
           unzip -q "$ZIP_FILE" -d extracted-project
@@ -45,21 +42,15 @@ jobs:
             -print -quit)
 
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "::error::Gradle settings file not found!"
-            find extracted-project -maxdepth 5 -type f
+            echo "::error::Gradle project not found!"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS_FILE")
 
-          if [ ! -f "$PROJECT_DIR/gradlew" ]; then
-            echo "::error::Gradle wrapper missing!"
-            exit 1
-          fi
-
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Project root: $PROJECT_DIR"
+          echo "Project found: $PROJECT_DIR"
           ls -la "$PROJECT_DIR"
 
       - name: Setup Java 17
@@ -68,18 +59,24 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Accept Android SDK Licenses
         run: yes | sdkmanager --licenses || true
 
-      - name: Prepare Gradle
-        run: chmod +x "$PROJECT_DIR/gradlew"
+      - name: Check Gradle
+        run: gradle --version
 
       - name: Build Debug APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: ./gradlew assembleDebug --stacktrace
+        run: |
+          gradle assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
