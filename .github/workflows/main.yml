@@ -1,15 +1,13 @@
 
-name: Milli Media Hub - Build APK
+name: Milli Media Hub - Full Rebuild
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main, master]
     paths:
-      - "*.zip"
-      - "**/*.zip"
-      - ".github/workflows/**"
+      - 'Milli_Media_Hub_Android_Project_v2.zip'
+      - '.github/workflows/build.yml'
 
 permissions:
   contents: write
@@ -20,149 +18,73 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      # 1. Download repository
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Find and verify source ZIP
-      - name: Verify Source ZIP
+      - name: Verify source archive
         shell: bash
         run: |
           set -euo pipefail
+          test -s Milli_Media_Hub_Android_Project_v2.zip || { echo 'Source ZIP is missing'; exit 1; }
+          unzip -tq Milli_Media_Hub_Android_Project_v2.zip
 
-          ZIP_FILE="Milli_Media_Hub_Android_Project_v1.zip"
-
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "::error::Source ZIP not found!"
-            find . -maxdepth 3 -type f
-            exit 1
-          fi
-
-          unzip -tq "$ZIP_FILE"
-
-          echo "Source ZIP verified successfully."
-
-      # 3. Extract Android project
-      - name: Extract Android Project
+      - name: Extract Android project
         shell: bash
         run: |
           set -euo pipefail
-
-          mkdir -p extracted-project
-
-          unzip -q \
-            Milli_Media_Hub_Android_Project_v1.zip \
-            -d extracted-project
-
-          SETTINGS_FILE=$(find extracted-project -type f \
-            \( -name "settings.gradle" \
-            -o -name "settings.gradle.kts" \) \
-            -print -quit)
-
-          if [ -z "$SETTINGS_FILE" ]; then
-            echo "::error::Gradle settings file missing!"
-            exit 1
-          fi
-
-          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
-
-          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "::error::Android app module not found!"
-            exit 1
-          fi
-
+          mkdir -p extracted
+          unzip -q Milli_Media_Hub_Android_Project_v2.zip -d extracted
+          SETTINGS=$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
+          test -n "$SETTINGS" || { echo 'Gradle settings file not found'; exit 1; }
+          PROJECT_DIR="$(dirname "$SETTINGS")"
+          test -f "$PROJECT_DIR/app/build.gradle.kts" || { echo 'Android app module not found'; exit 1; }
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
           echo "Project root: $PROJECT_DIR"
 
-      # 4. Setup Java 17
-      - name: Setup Java
+      - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      # 5. Install Gradle 8.9
-      - name: Setup Gradle 8.9
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
+          gradle-version: '8.9'
 
-      # 6. Setup Android SDK without legacy tools package
-      - name: Setup Android SDK
+      - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v4
         with:
           packages: ''
 
-      # 7. Install exact Android SDK packages
-      - name: Install Required SDK Packages
+      - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
-
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-
-          if [ ! -f "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
-              -name sdkmanager -type f | head -n 1)
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)
           fi
+          test -x "$SDKMANAGER" || { echo 'sdkmanager not found'; exit 1; }
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \
+            'platform-tools' 'platforms;android-35' 'build-tools;35.0.0'
 
-          if [ ! -f "$SDKMANAGER" ]; then
-            echo "::error::SDK Manager not found!"
-            exit 1
-          fi
-
-          echo "Accepting Android SDK licenses..."
-
-          yes | "$SDKMANAGER" \
-            --sdk_root="$ANDROID_HOME" --licenses || true
-
-          echo "Installing Android SDK 35..."
-
-          "$SDKMANAGER" \
-            --sdk_root="$ANDROID_HOME" \
-            --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-      # 8. Check build environment
-      - name: Check Build Environment
-        run: |
-          java -version
-          gradle --version
-
-          echo "Checking Android SDK..."
-          ls "$ANDROID_HOME/platforms/android-35"
-
-      # 9. Build APK
-      - name: Build Debug APK
+      - name: Build debug APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          gradle --no-daemon assembleDebug --stacktrace
+        run: gradle --no-daemon assembleDebug --stacktrace
 
-      # 10. Verify APK
       - name: Verify APK
         shell: bash
         run: |
           set -euo pipefail
-
           APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -s "$APK" ]; then
-            echo "::error::APK missing or empty!"
-            exit 1
-          fi
-
-          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
-
-          "$AAPT" dump badging "$APK" | head -n 5
-
-          echo "APK successfully generated:"
+          test -s "$APK" || { echo 'APK was not generated'; exit 1; }
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" > /tmp/apk-badging.txt
+          sed -n '1,5p' /tmp/apk-badging.txt
           ls -lh "$APK"
 
-      # 11. Upload direct APK artifact
-      - name: Upload APK Artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Milli-Media-Hub-APK
@@ -170,17 +92,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # 12. Publish direct APK to GitHub Releases
-      - name: Publish APK Release
+      - name: Publish APK release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: milli-v1.0.${{ github.run_number }}
-          name: Milli Media Hub v1.0.${{ github.run_number }}
-          body: |
-            Milli Media Hub Android Application
-
-            Debug APK build completed successfully.
-            Download app-debug.apk below.
-          files: |
-            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          tag_name: milli-full-${{ github.run_number }}
+          name: Milli Media Hub Full Rebuild ${{ github.run_number }}
+          body: 'Full rebuilt Milli Media Hub Android APK.'
+          files: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           make_latest: true
