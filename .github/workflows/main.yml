@@ -3,9 +3,7 @@ name: Milli Media Hub APK Builder
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -31,19 +29,28 @@ jobs:
             exit 1
           fi
           echo "SOURCE_ZIP=${ZIPS[0]}" >> "$GITHUB_ENV"
+          echo "Using source ZIP: ${ZIPS[0]}"
 
       - name: Verify and extract source ZIP
         shell: bash
         run: |
           set -euo pipefail
           unzip -tq "$SOURCE_ZIP"
-          mkdir -p extracted
-          unzip -q "$SOURCE_ZIP" -d extracted
-          SETTINGS="$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
-          test -n "$SETTINGS"
+          mkdir -p "$GITHUB_WORKSPACE/extracted"
+          unzip -q "$SOURCE_ZIP" -d "$GITHUB_WORKSPACE/extracted"
+          SETTINGS="$(find "$GITHUB_WORKSPACE/extracted" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: settings.gradle(.kts) was not found in the source ZIP."
+            exit 1
+          fi
           PROJECT_DIR="$(dirname "$SETTINGS")"
-          test -f "$PROJECT_DIR/app/build.gradle.kts"
+          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "ERROR: app/build.gradle.kts was not found at: $PROJECT_DIR/app/build.gradle.kts"
+            exit 1
+          fi
+          PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project directory: $PROJECT_DIR"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -64,7 +71,10 @@ jobs:
         run: |
           set -euo pipefail
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
-          test -n "$SDKMANAGER"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager was not found."
+            exit 1
+          fi
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
           "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \
             'platform-tools' 'platforms;android-35' 'build-tools;35.0.0'
@@ -73,17 +83,37 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          echo "Building project at: $PROJECT_DIR"
           cd "$PROJECT_DIR"
           gradle --no-daemon clean :app:assembleDebug --stacktrace
+
           APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" > /tmp/badging.txt
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          echo "Checking APK at: $APK"
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK was not created at the expected path. Searching build outputs..."
+            find "$PROJECT_DIR/app/build/outputs" -maxdepth 5 -type f -name '*.apk' -print || true
+            exit 1
+          fi
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          if [ -x "$BUILD_TOOLS/aapt" ]; then
+            "$BUILD_TOOLS/aapt" dump badging "$APK" > /tmp/badging.txt
+            head -n 5 /tmp/badging.txt
+          else
+            echo "WARNING: aapt not found; skipping APK metadata check."
+          fi
+
+          if [ -x "$BUILD_TOOLS/apksigner" ]; then
+            "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
+          else
+            echo "WARNING: apksigner not found; skipping signature check."
+          fi
+
           unzip -tq "$APK"
-          cat /tmp/badging.txt | head -n 5
           mkdir -p "$GITHUB_WORKSPACE/release-output"
           cp "$APK" "$GITHUB_WORKSPACE/release-output/Milli-Media-Hub-v2.3.1.apk"
           sha256sum "$GITHUB_WORKSPACE/release-output/Milli-Media-Hub-v2.3.1.apk" | tee "$GITHUB_WORKSPACE/release-output/SHA256SUMS.txt"
+          ls -lh "$GITHUB_WORKSPACE/release-output"
 
       - name: Upload raw APK as GitHub Release asset
         uses: softprops/action-gh-release@v2
